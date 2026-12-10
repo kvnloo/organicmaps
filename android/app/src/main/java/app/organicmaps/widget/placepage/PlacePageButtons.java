@@ -8,6 +8,7 @@ import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.TextView;
 import androidx.annotation.AttrRes;
+import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
@@ -17,7 +18,12 @@ import androidx.fragment.app.Fragment;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
 import app.organicmaps.R;
+import app.organicmaps.downloader.DownloaderStatusIcon;
+import app.organicmaps.downloader.MapManagerHelper;
+import app.organicmaps.sdk.downloader.CountryItem;
+import app.organicmaps.sdk.downloader.MapManager;
 import app.organicmaps.sdk.routing.RoutingController;
+import app.organicmaps.sdk.util.concurrency.UiThread;
 import app.organicmaps.util.Graphics;
 import app.organicmaps.util.ThemeUtils;
 import app.organicmaps.util.WindowInsetUtils.PaddingInsetsListener;
@@ -33,6 +39,40 @@ public final class PlacePageButtons extends Fragment implements Observer<List<Pl
   private PlacePageButtonClickListener mItemListener;
   private ViewGroup mButtonsContainer;
   private PlacePageViewModel mViewModel;
+
+  private DownloaderStatusIcon mDownloadIcon;
+  @Nullable
+  private CountryItem mDownloadCountry;
+  private int mStorageCallbackSlot;
+  private final MapManager.StorageCallback mStorageCallback = new MapManager.StorageCallback() {
+    @Override
+    public void onStatusChanged(List<MapManager.StorageCallbackData> data)
+    {
+      if (mDownloadCountry == null)
+        return;
+
+      for (MapManager.StorageCallbackData item : data)
+        if (mDownloadCountry.id.equals(item.countryId))
+        {
+          mDownloadCountry.update();
+          refreshDownloadButton();
+          return;
+        }
+    }
+
+    @Override
+    public void onProgress(String countryId, MapManager.Progress progress)
+    {
+      if (progress.getTotalBytes() == 0)
+        return;
+
+      if (mDownloadCountry != null && mDownloadCountry.id.equals(countryId))
+      {
+        mDownloadCountry.updateProgress(progress);
+        refreshDownloadButton();
+      }
+    }
+  };
 
   @Nullable
   @Override
@@ -72,6 +112,7 @@ public final class PlacePageButtons extends Fragment implements Observer<List<Pl
   {
     super.onStop();
     mViewModel.getCurrentButtons().removeObserver(this);
+    bindDownloadCountry(null);
   }
 
   private @NonNull List<PlacePageButton> collectButtons(List<PlacePageButtons.ButtonType> items)
@@ -100,11 +141,84 @@ public final class PlacePageButtons extends Fragment implements Observer<List<Pl
   {
     if (buttons == null)
       return;
+    final boolean hasDownload = buttons.contains(ButtonType.DOWNLOAD);
+    final CountryItem downloadCountry = hasDownload ? getDownloadableCountry() : null;
+    if (hasDownload && downloadCountry == null)
+    {
+      mItemListener.onDownloadButtonGone();
+      return;
+    }
     final boolean needsStart = needsStart(RoutingController.get());
     List<PlacePageButton> shownButtons = collectButtons(buttons);
     mButtonsContainer.removeAllViews();
     for (PlacePageButton button : shownButtons)
       mButtonsContainer.addView(createButton(button, isPrimary(button.getType(), buttons, needsStart)));
+    bindDownloadCountry(downloadCountry);
+  }
+
+  private static boolean isDownloadAvailable(int status)
+  {
+    return switch (status)
+    {
+      case CountryItem.STATUS_DOWNLOADABLE, CountryItem.STATUS_ENQUEUED, CountryItem.STATUS_FAILED,
+          CountryItem.STATUS_PARTLY, CountryItem.STATUS_PROGRESS, CountryItem.STATUS_APPLYING ->
+        true;
+      default -> false;
+    };
+  }
+
+  @Nullable
+  static CountryItem getDownloadableCountry()
+  {
+    final String countryId = MapManager.nativeGetSelectedCountry();
+    if (countryId == null || RoutingController.get().isNavigating())
+      return null;
+    final CountryItem country = CountryItem.fill(countryId);
+    return isDownloadAvailable(country.status) ? country : null;
+  }
+
+  private void bindDownloadCountry(@Nullable CountryItem country)
+  {
+    mDownloadCountry = country;
+    if (country == null)
+    {
+      mViewModel.setDownloadCountry(null);
+      if (mStorageCallbackSlot != 0)
+      {
+        MapManager.nativeUnsubscribe(mStorageCallbackSlot);
+        mStorageCallbackSlot = 0;
+      }
+      return;
+    }
+    if (mStorageCallbackSlot == 0)
+      mStorageCallbackSlot = MapManager.nativeSubscribe(mStorageCallback);
+    refreshDownloadButton();
+  }
+
+  private void refreshDownloadButton()
+  {
+    final CountryItem country = mDownloadCountry;
+    if (isDownloadAvailable(country.status))
+    {
+      mDownloadIcon.update(country);
+      mViewModel.setDownloadCountry(country);
+      return;
+    }
+    UiThread.runLater(() -> {
+      if (mDownloadCountry == country)
+        mItemListener.onDownloadButtonGone();
+    });
+  }
+
+  private void onDownloadClick()
+  {
+    final CountryItem country = mDownloadCountry;
+    switch (country.status)
+    {
+    case CountryItem.STATUS_PROGRESS, CountryItem.STATUS_ENQUEUED, CountryItem.STATUS_APPLYING ->
+      MapManager.cancel(country.id);
+    default -> MapManagerHelper.warn3gAndDownload(requireActivity(), country.id, null);
+    }
   }
 
   // A followed track has no route marks: its missing start point is not a step left to plan.
@@ -114,10 +228,11 @@ public final class PlacePageButtons extends Fragment implements Observer<List<Pl
     return routing.isPlanning() && !routing.isFollowingTrack() && routing.getStartPoint() == null;
   }
 
-  // A track page fits five actions like the iOS bar: Navigate joins the routing and track actions.
+  // A track page or a page with Download fits five actions like the iOS bar.
   static int getMaxButtons(@NonNull List<ButtonType> buttons, int defaultMax)
   {
-    return buttons.contains(ButtonType.TRACK_NAVIGATE) ? defaultMax + 1 : defaultMax;
+    return buttons.contains(ButtonType.TRACK_NAVIGATE) || buttons.contains(ButtonType.DOWNLOAD) ? defaultMax + 1
+                                                                                                : defaultMax;
   }
 
   // The track actions in the iOS bar order. Navigate never falls into More: with it the bar fits
@@ -138,6 +253,8 @@ public final class PlacePageButtons extends Fragment implements Observer<List<Pl
   @VisibleForTesting
   static boolean isPrimary(@NonNull ButtonType type, @NonNull List<ButtonType> buttons, boolean needsStart)
   {
+    if (buttons.contains(ButtonType.DOWNLOAD))
+      return type == ButtonType.DOWNLOAD;
     if (buttons.contains(ButtonType.TRACK_NAVIGATE))
       return type == ButtonType.TRACK_NAVIGATE;
     return switch (type)
@@ -152,10 +269,11 @@ public final class PlacePageButtons extends Fragment implements Observer<List<Pl
   private View createButton(@NonNull final PlacePageButton current, boolean isPrimary)
   {
     final Context context = requireContext();
+    final boolean isDownload = current.getType() == ButtonType.DOWNLOAD;
     LayoutInflater inflater = LayoutInflater.from(context);
-    View parent = inflater.inflate(R.layout.place_page_button, mButtonsContainer, false);
+    View parent = inflater.inflate(isDownload ? R.layout.place_page_button_download : R.layout.place_page_button,
+                                   mButtonsContainer, false);
 
-    ImageView icon = parent.findViewById(R.id.icon);
     TextView title = parent.findViewById(R.id.title);
 
     title.setText(current.getTitle());
@@ -167,16 +285,39 @@ public final class PlacePageButtons extends Fragment implements Observer<List<Pl
       tint = R.attr.iconTintActive;
     else
       tint = R.attr.iconTint;
-    icon.setImageDrawable(Graphics.tint(context, current.getIcon(), tint));
+    if (isDownload)
+      mDownloadIcon = createDownloadIcon(parent.findViewById(R.id.downloader_status_frame), current.getIcon(), tint);
+    else
+    {
+      ImageView icon = parent.findViewById(R.id.icon);
+      icon.setImageDrawable(Graphics.tint(context, current.getIcon(), tint));
+    }
     if (isPrimary)
       title.setTextColor(ThemeUtils.getColor(context, tint));
     parent.setOnClickListener((view) -> {
       if (current.getType() == ButtonType.MORE)
         showMoreBottomSheet();
+      else if (isDownload)
+        onDownloadClick();
       else
         mItemListener.onPlacePageButtonClick(current.getType());
     });
     return parent;
+  }
+
+  @NonNull
+  private static DownloaderStatusIcon createDownloadIcon(@NonNull View frame, @DrawableRes int icon, @AttrRes int tint)
+  {
+    return new DownloaderStatusIcon(frame) {
+      @Override
+      protected void updateIcon(CountryItem country)
+      {
+        if (country.status == CountryItem.STATUS_FAILED)
+          mIcon.setImageResource(R.drawable.downloader_failed);
+        else
+          mIcon.setImageDrawable(Graphics.tint(mIcon.getContext(), icon, tint));
+      }
+    };
   }
 
   @Override
@@ -205,11 +346,14 @@ public final class PlacePageButtons extends Fragment implements Observer<List<Pl
     ROUTE_AVOID_DIFFICULT_TRAILS,
     TRACK_RECORDING_SAVE,
     TRACK_RECORDING_DELETE,
+    DOWNLOAD,
     MORE
   }
 
   public interface PlacePageButtonClickListener
   {
     void onPlacePageButtonClick(ButtonType item);
+
+    void onDownloadButtonGone();
   }
 }

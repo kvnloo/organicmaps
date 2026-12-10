@@ -194,7 +194,7 @@ class PlacePageButtonsTest {
                 ButtonType.ROUTE_APPEND,
                 ButtonType.ROUTE_REPLACE,
             )
-        val all = ButtonType.entries - ButtonType.TRACK_NAVIGATE
+        val all = ButtonType.entries - ButtonType.TRACK_NAVIGATE - ButtonType.DOWNLOAD
         for (type in all.filterNot { it in routing }) {
             assertFalse(type.toString(), PlacePageButtons.isPrimary(type, all, false))
             assertFalse(type.toString(), PlacePageButtons.isPrimary(type, all, true))

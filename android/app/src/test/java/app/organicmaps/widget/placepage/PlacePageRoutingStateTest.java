@@ -74,10 +74,10 @@ public class PlacePageRoutingStateTest
     final Field maxButtons = PlacePageController.class.getDeclaredField("mMaxButtons");
     maxButtons.setAccessible(true);
     maxButtons.setInt(controller, 4);
-    final Method update =
-        PlacePageController.class.getDeclaredMethod("updateButtons", MapObject.class, boolean.class, boolean.class);
+    final Method update = PlacePageController.class.getDeclaredMethod("updateButtons", MapObject.class, boolean.class,
+                                                                      boolean.class, boolean.class);
     update.setAccessible(true);
-    update.invoke(controller, point, false, true);
+    update.invoke(controller, point, false, true, false);
     @SuppressWarnings("unchecked")
     final ArgumentCaptor<List<ButtonType>> captor = ArgumentCaptor.forClass(List.class);
     verify(viewModel).setCurrentButtons(captor.capture());

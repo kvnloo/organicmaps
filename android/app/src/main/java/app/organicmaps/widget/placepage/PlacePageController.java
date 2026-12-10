@@ -509,6 +509,13 @@ public class PlacePageController
   }
 
   @Override
+  public void onDownloadButtonGone()
+  {
+    if (mMapObject != null)
+      updateButtons(mMapObject);
+  }
+
+  @Override
   public void onPlacePageButtonClick(PlacePageButtons.ButtonType item)
   {
     switch (item)
@@ -703,7 +710,20 @@ public class PlacePageController
     }
   }
 
-  private void updateButtons(MapObject mapObject, boolean showBackButton, boolean showRoutingButton)
+  private void updateButtons(@NonNull MapObject mapObject)
+  {
+    final Intent intent = requireActivity().getIntent();
+    final boolean showBackButton =
+        (intent != null
+         && (Factory.isStartedForApiResult(intent) || !TextUtils.isEmpty(Framework.nativeGetParsedBackUrl())));
+    final boolean showDownloadButton =
+        !mapObject.isTrackRecording() && PlacePageButtons.getDownloadableCountry() != null;
+    updateButtons(mapObject, showBackButton, !(mapObject.isMyPosition() || mapObject.isTrackRecording()),
+                  showDownloadButton);
+  }
+
+  private void updateButtons(MapObject mapObject, boolean showBackButton, boolean showRoutingButton,
+                             boolean showDownloadButton)
   {
     List<PlacePageButtons.ButtonType> buttons = new ArrayList<>();
     PlacePageButtons.ButtonType roadAvoidButton = toPlacePageButton(mapObject.getRoadWarningMarkType());
@@ -719,6 +739,8 @@ public class PlacePageController
     {
       if (showBackButton)
         buttons.add(PlacePageButtons.ButtonType.BACK);
+      if (showDownloadButton)
+        buttons.add(PlacePageButtons.ButtonType.DOWNLOAD);
 
       boolean needToShowRoutingButtons =
           (RoutingController.get().isPlanning() || showRoutingButton) && !mapObject.isTrackRecording();
@@ -785,11 +807,6 @@ public class PlacePageController
   @Override
   public void onChanged(@Nullable MapObject mapObject)
   {
-    final Activity activity = requireActivity();
-    final Intent intent = activity.getIntent();
-    final boolean showBackButton =
-        (intent != null
-         && (Factory.isStartedForApiResult(intent) || !TextUtils.isEmpty(Framework.nativeGetParsedBackUrl())));
     mMapObject = mapObject;
     if (mapObject != null)
     {
@@ -804,7 +821,7 @@ public class PlacePageController
       mPreviousMapObject = mMapObject;
       // Place page will automatically open when the bottom sheet content is loaded so we can compute the peek height
       createPlacePageFragments();
-      updateButtons(mapObject, showBackButton, !(mMapObject.isMyPosition() || mMapObject.isTrackRecording()));
+      updateButtons(mapObject);
       if (mMapObject.isTrackRecording())
         onTrackRecordingSelected();
     }
